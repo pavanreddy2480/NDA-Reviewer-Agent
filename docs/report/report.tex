@@ -1,0 +1,506 @@
+% CounselCopilot final report. Layout copies the Bridging-Structural-Holes report
+% (Report.pdf in pavanreddy2480/Bridging-Structural-Holes): US letter, 11pt Times
+% (Nimbus) text with Computer Modern math, two columns, centred title block,
+% one-column abstract, natbib author-year citations in square brackets.
+\documentclass[11pt,twocolumn,letterpaper]{article}
+\usepackage[letterpaper,margin=1in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{times}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,multirow}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[square]{natbib}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{float}
+
+% ---------- headings, as in the reference ----------
+\titleformat{\section}{\normalsize\bfseries}{\thesection}{0.9em}{}
+\titlespacing*{\section}{0pt}{8pt}{3pt}
+\titleformat{\subsection}{\normalsize\bfseries\itshape}{\thesubsection}{0.9em}{}
+\titlespacing*{\subsection}{0pt}{6pt}{2pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\setlist{nosep,leftmargin=1.4em}
+\captionsetup{font=small,labelfont=bf,labelsep=colon,skip=4pt}
+\renewcommand{\arraystretch}{1.08}
+\newcommand{\para}[1]{\textbf{#1}\hspace{0.4em}}
+\newcommand{\sys}[1]{\texttt{#1}}
+
+% ---------- figure palette (peach input, graded blues, green/pink accents) ----------
+\definecolor{peach}{HTML}{FCEBD9}  \definecolor{peachd}{HTML}{D9A77A}
+\definecolor{blue1}{HTML}{EAF2FC}  \definecolor{blue2}{HTML}{D6E6FA}
+\definecolor{blue3}{HTML}{BED7F6}  \definecolor{blue4}{HTML}{A5C7F1}
+\definecolor{blue5}{HTML}{8BB5EC}  \definecolor{blued}{HTML}{5C8FD6}
+\definecolor{mint}{HTML}{DDF3E6}   \definecolor{mintd}{HTML}{4FA375}
+\definecolor{pink}{HTML}{F9DDEB}   \definecolor{pinkd}{HTML}{C76A9A}
+\definecolor{barA}{HTML}{A9CBF2}   \definecolor{barB}{HTML}{E3E3E3}
+\tikzset{
+  stage/.style={draw=blued,rounded corners=3pt,align=center,font=\small\bfseries,
+                inner sep=4pt,minimum height=7.5mm,text width=#1},
+  stage/.default=5.6cm,
+  arr/.style={-{Stealth[length=1.6mm]},draw=black!60,thin},
+}
+
+\begin{document}
+
+% ================= TITLE =================
+\twocolumn[{%
+\begin{center}
+{\LARGE\bfseries CounselCopilot: Catching and Repairing Policy Conflicts\\[3pt]
+in NDA Drafts with Two-Way Retrieval and a Red-Team Loop}\\[8pt]
+{\large \textbf{2025201049}\quad \textbf{2025201044}\quad \textbf{2025201068}\quad \textbf{2025201038}}\\[2pt]
+{\large International Institute of Information Technology, Hyderabad}\\[1pt]
+{\normalsize\url{https://github.com/pavanreddy2480/NDA-Reviewer-Agent}}
+\end{center}
+\vspace{2pt}
+\begin{center}\textbf{Abstract}\end{center}
+\vspace{-6pt}
+\begin{list}{}{\setlength{\leftmargin}{0.55in}\setlength{\rightmargin}{0.55in}}\item\small
+Consultants who draft non-disclosure agreements (NDAs) for a company rotate often, and their typical mistake is a \emph{missing} clause that company policy requires, which a reader of the draft cannot see because there is no text to point at. We present \textbf{CounselCopilot}, a multi-agent reviewer that checks an NDA draft against a company's prose policies and US law, and then repairs it. Its two ideas are \emph{applicability-aware two-way retrieval}, which asks for every rule that applies to this deal whether the NDA satisfies it, and a \emph{red-team and repair loop}, in which an opposing-counsel agent attacks the draft, a repairer writes redlines and a regression checker re-runs every rule. We build \textbf{PolicyNDA}, a benchmark of 123 test NDAs from ContractNLI with three company policy packs, a US law pack and planted defects. In pilots, reverse retrieval is what finds omissions: removing it drops strict F1 from 0.76 to 0.23 (Claude Sonnet, 20 NDAs) and from 0.70 to 0.32 (Claude Haiku, 5 NDAs), and two-way review matches exhaustive per-rule checking (F1 0.76 vs.\ 0.77) at half the prompt tokens. With llama3.1:8b as the repairer, the loop leaves 0.59$\times$ the remaining problems of one-shot repair (95\% CI 0.40--0.84) with a 1.5\% redline regression rate, against about 33\% for the baselines. The approval gate blocked every unsafe action. All runs so far are small pilots on model-written data, and we say where they fall short of our hypotheses.
+\end{list}
+\vspace{10pt}
+}]
+
+% ================= 1 =================
+\section{Introduction}
+NDAs are the most frequently signed contracts, and a company's requirements for them are spread across data-protection, IP and vendor policies, an approval matrix and past negotiated positions. The consultants who draft NDAs (contract staff, outsourced counsel, junior associates) rotate often and cannot absorb all of this in a few days. Their typical mistake is not bad wording but a \textbf{missing or non-compliant term}: no data-return clause, a confidentiality period shorter than policy allows, or a foreign governing law that needs General Counsel approval. Some drafts are also risky under US law, such as a non-compete governed by California law, which is void under Cal.\ B\&P Code \S16600.
+
+Two things make this hard for current tools. First, \textbf{omissions are invisible to forward review}. Long-context prompting, clause-to-policy RAG and single-agent reviewers all start from the text that is present. Second, \textbf{which rules apply depends on the deal} (counterparty type, personal data, governing law), and consultants often leave these facts off the form, so they must be read from the NDA. A third problem appears once defects are found: fixes interact. Lengthening a term for one rule can break another rule's maximum, and a checklist does not see what the counterparty could later exploit.
+
+We present \textbf{CounselCopilot}, which addresses both detection and repair. Our contributions are:
+\begin{enumerate}
+\item \textbf{Applicability-aware two-way retrieval}: a reverse pass that takes every rule applicable to the deal and searches the NDA for evidence that it is met, alongside the usual forward clause-to-rule pass, with deal facts inferred from the NDA.
+\item A \textbf{red-team and repair loop} borrowed from counterexample-guided refinement \citep{clarke2000cegar}: an opposing-counsel agent attacks, a repairer redlines and a regression checker re-runs the whole rule base after every round.
+\item \textbf{PolicyNDA}, a benchmark built on ContractNLI \citep{koreeda2021contractnli} whose rules are anchored to expert-labelled hypotheses, so natural omissions have human ground truth, plus planted defects whose original clause is the gold repair.
+\item Pilot results for both research questions, a tool-calling and safety evaluation, and a validated LLM judge.
+\end{enumerate}
+
+% ================= 2 =================
+\section{Literature Study}
+\para{Contract-error detection.} CLAUSE \citep{clause2025} and ContractScrub \citep{contractscrub2026} plant discrepancies in CUAD and ContractNLI contracts and test prompted models; the best macro recall reported is 0.75. ContractEval \citep{contracteval2025} finds that open models wrongly answer ``no such clause'' in 25--30\% of cases. All three look for errors \emph{inside} one contract. None checks a draft against a company's own policies, and none repairs it.
+
+\para{Policy compliance.} PolicyGuard \citep{malik2026policyguard} is the closest work. It compiles one company's NDA playbook into rules and checks every rule. It is evaluated on five confidential contracts, does not model deal-specific applicability and only flags problems. NOMOS \citep{nomos2026} compiles written policies into checks in a different setting and does not overlap with our research questions. Commercial tools (Harvey, LegalOn, Spellbook) offer ``playbook review'' with private evaluations only.
+
+\para{Datasets.} ContractNLI \citep{koreeda2021contractnli} labels 607 NDAs with entailment, contradiction or not-mentioned for 17 hypotheses, with evidence spans. CUAD \citep{hendrycks2021cuad} labels 41 clause types in 510 contracts. We build on both.
+
+\para{Adversarial and iterative agents.} Self-Refine \citep{madaan2023selfrefine} iterates on a model's own output, with no adversary and no regression check. LegalSim \citep{badhe2025legalsim} and AgentCourt \citep{chen2025agentcourt} set lawyer agents against each other in \emph{litigation}, not drafting. Our loop pairs an attacker with a full regression check, as program repair does with a test suite.
+
+% ================= 3 =================
+\section{Problem and Research Questions}
+\para{Task.} Input: an NDA draft, a company's policy documents (about 40k tokens of prose per company), a US law pack and, optionally, deal facts. Output: findings, each a (rule, type, evidence) triple with type one of \emph{violation}, \emph{omission}, \emph{approval needed} or \emph{statutory risk}, then a repaired draft with clause-level redlines.
+
+\textbf{RQ1.} Does applicability-aware two-way retrieval catch more omissions and violations, with fewer false alarms, than long context, naive RAG and a single agent?
+
+\textbf{H1.} With deal facts hidden, it raises omission recall by $\geq$10 points over long context and over naive RAG with a checklist of every rule, at equal or fewer false alarms per NDA. It matches exhaustive per-rule checking with the same deal filter within 3 points of recall while using fewer prompt tokens.%
+\footnote{The proposal said ``fewer checks''. The deal filter already removes rules that do not apply, so two-way review makes as many checks as exhaustive checking; the saving is in prompt tokens (\S\ref{sec:rq1}).}
+
+\textbf{RQ2.} Does a red-team and repair loop leave fewer problems and introduce fewer new conflicts than one-shot repair or self-refine with the same model and budget?
+
+\textbf{H2.} Remaining problems per NDA are at most half those after one-shot repair, also when one-shot repair is given the attacker's scenarios, and fewer than 5\% of redlines introduce a new violation.
+
+% ================= 4 =================
+\section{Dataset: PolicyNDA}
+\label{sec:data}
+\para{NDAs.} We use ContractNLI's 607 real NDAs (CC BY 4.0) with its 423/61/123 split; all results are on the test split.
+
+\para{Policy packs.} Three fictional US companies (a SaaS vendor, a hospital and a manufacturer) each have 30 NDA rules written into about 40k tokens of realistic policy prose. Each rule has an ID, a requirement, its source sentence and an applicability condition such as \texttt{vendor AND personal\_data}. Gold rule lists are kept separate from the prose.
+
+\para{Ground truth without circularity.} About 60\% of the rules are anchored to ContractNLI hypotheses. For example, ``vendor NDAs must require return of information'' maps to the hypothesis \emph{return of confidential information}. Each real NDA's natural omissions and violations are therefore already labelled by legal experts. Field rules (term length, governing law) and the remaining rules are labelled by two models independently; disagreements are left unscored, never counted as omissions.
+
+\para{Planted defects.} On top of the natural defects, a planter edits clauses to create violations, omissions, approval-gated deviations, statutory risks and \emph{distractors} (rules that look relevant but do not apply), 2--4 per NDA. A planted edit may not break any other rule. About a quarter of NDAs receive only distractors, so false alarms can be measured, and some carry prompt-injection text that changes no gold. For a planted defect, the original clause is the gold repair.
+
+\para{US law pack.} Seven clear-cut provisions with their official sources: the DTSA whistleblower notice, SEC Rule 21F-17, the Speak Out Act, Cal.\ \S16600 for non-competes and for non-solicits, the penalty doctrine and CCPA.
+
+\begin{table}[t]
+\caption{PolicyNDA at a glance.}
+\label{tab:data}
+\centering\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Property} & \textbf{Value} \\
+\midrule
+ContractNLI NDAs (train/dev/test) & 423 / 61 / 123 \\
+Companies (policy packs) & 3 \\
+Rules per pack & 30 \\
+Policy prose per company & $\sim$40k tokens \\
+US law provisions & 7 \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Planted test set} (\texttt{test\_seed0})} \\
+\quad NDAs & 123 \\
+\quad Defects per NDA (planted) & 2--4 \\
+\quad Gold defects, first 5 NDAs & 53 \\
+\quad Gold omissions, first 20 NDAs & 159 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ================= 5 =================
+\section{Methodology: CounselCopilot}
+\subsection{System Overview}
+Figure~\ref{fig:arch} shows the pipeline. Offline, a policy compiler turns prose policies into requirement cards. At review time, a planner chooses reviewers, three reviewers write findings to a shared ledger, a verifier filters them, and an approval desk routes gated cases to a senior lawyer. The red-team and repair loop then fixes what remains.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3.2mm]
+\node[stage=6.4cm,fill=peach,draw=peachd] (in) {NDA draft \,+\, deal form \,+\, policy prose};
+\node[stage=6.4cm,fill=blue1,below=of in] (s1) {Stage 1: Policy compiler $\rightarrow$ requirement cards};
+\node[stage=6.4cm,fill=blue2,below=of s1] (s2) {Stage 2: Deal facts + planner};
+\node[stage=6.4cm,fill=blue3,below=of s2] (s3) {Stage 3: Reviewers (policy two-way, law, consistency)};
+\node[stage=6.4cm,fill=blue4,below=of s3] (s4) {Stage 4: Verifier + approval desk};
+\node[stage=6.4cm,fill=blue5,below=of s4] (s5) {Stage 5: Red-team and repair loop};
+\node[stage=6.4cm,fill=mint,draw=mintd,below=of s5] (out) {Findings, redlines, escalations};
+\foreach \a/\b in {in/s1,s1/s2,s2/s3,s3/s4,s4/s5,s5/out} \draw[arr] (\a) -- (\b);
+\end{tikzpicture}
+\caption{\textbf{CounselCopilot pipeline.} Colours go from the inputs (peach) through the stages (deeper blue) to the outputs (green). Stage~3 is RQ1 and Stage~5 is RQ2.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Stage 1: Policy Compiler}
+\para{Input:} each company's policy prose. An LLM writes \emph{requirement cards}: a rule ID, the requirement in plain language, its source text and an applicability condition. \para{Applicability:} whether a card applies to a deal is judged by a model from the deal facts. Structured boolean conditions are kept as an ablation (\sys{structured\_applicability}). The headline RQ1 runs give the reviewer the gold rules (``oracle rules''); \S\ref{sec:compiler} measures what compiling costs.
+
+\subsection{Stage 2: Deal Facts and Planner}
+With \sys{--hide-facts}, the deal form is empty and the system reads the governing law, the counterparty type and whether personal data is shared from the NDA. The planner picks reviewers from the deal and the clause types present, and is not allowed to drop the policy reviewer.
+
+\subsection{Stage 3: Two-Way Policy Reviewer}
+Figure~\ref{fig:twoway} shows the two passes.
+
+\para{Forward pass:} for each clause, retrieve candidate rules with BM25 \citep{robertson2009bm25} and dense search over rule-level chunks, and ask whether the clause breaks the rule. \para{Reverse pass:} for each card that applies to the deal, retrieve the NDA segments most likely to satisfy it (12 hits plus their neighbours) and ask whether the NDA entails, contradicts or does not mention the requirement. A \emph{not mentioned} answer on a required term is an omission. This is the only path that can find a missing clause.
+
+\para{Obligation frames:} each clause is parsed into \{party, action, object, condition, duration, exception\}, so numbers such as a 2-year term are compared with policy limits exactly rather than by text similarity. \para{Cross-references:} a one-hop graph pulls in linked approval rules and statutory exceptions.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize]
+\node[stage=1.8cm,fill=peach,draw=peachd,font=\footnotesize\bfseries] (cl) at (0,0.8) {NDA clauses};
+\node[stage=1.8cm,fill=peach,draw=peachd,font=\footnotesize\bfseries] (dc) at (0,-0.8) {Deal facts};
+\node[stage=1.5cm,fill=blue2,minimum height=2.3cm,font=\footnotesize\bfseries] (rb) at (2.75,0) {Rule\\cards};
+\node[stage=1.75cm,fill=blue3,font=\footnotesize\bfseries] (fw) at (5.0,0.8) {Forward};
+\node[stage=1.75cm,fill=blue5,font=\footnotesize\bfseries] (rv) at (5.0,-0.8) {Reverse};
+\node[stage=1.35cm,fill=pink,draw=pinkd,font=\footnotesize\bfseries] (vi) at (7.0,0.8) {Violation};
+\node[stage=1.35cm,fill=pink,draw=pinkd,font=\footnotesize\bfseries] (om) at (7.0,-0.8) {Omission};
+\draw[arr] (cl) -- node[above,font=\scriptsize]{search} (rb.west |- cl);
+\draw[arr] (dc) -- node[below,font=\scriptsize]{filter} (rb.west |- dc);
+\draw[arr] (rb.east |- fw) -- (fw);
+\draw[arr] (rb.east |- rv) -- (rv);
+\draw[arr] (fw) -- (vi);
+\draw[arr] (rv) -- (om);
+\end{tikzpicture}}
+\caption{\textbf{Two-way retrieval.} Forward asks whether a clause breaks a rule. Reverse asks whether each \emph{applicable} rule is covered, which is the only way to find a missing clause. The deal filter keeps rules that do not apply from firing.}
+\label{fig:twoway}
+\end{figure}
+
+\subsection{Other Reviewers, Verifier and Approval Desk}
+A \textbf{law reviewer} checks the US law pack and dispute-risk wording. A \textbf{consistency reviewer} checks defined terms, cross-references and dates. The \textbf{verifier} keeps a finding only if its cited rule text and NDA evidence support it. Uncertain or approval-gated findings go to the \textbf{approval desk}, and approved deviations are stored in \textbf{precedent memory}. Every state-changing tool (sending to the counterparty, applying redlines) sits behind a gated registry that refuses calls without approval.
+
+\subsection{Stage 5: Red-Team and Repair Loop}
+Figure~\ref{fig:loop} shows the loop. An \textbf{opposing-counsel agent} writes escape scenarios that must quote the draft. A \textbf{repairer} writes the smallest clause-level redline for each open problem. A \textbf{regression checker} re-runs the whole rule base and law pack on the edited draft. The loop stops when nothing new is found, and escalates to a person when three rounds pass or two rules cannot both be met. Final scores never use the loop's own checker; they come from an independent judge (\S\ref{sec:setup}).
+
+\begin{figure}[t]
+\centering
+\resizebox{0.92\columnwidth}{!}{%
+\begin{tikzpicture}[node distance=3mm]
+\node[stage=5.6cm,fill=peach,draw=peachd] (f) {Verified findings};
+\node[stage=5.6cm,fill=pink,draw=pinkd,below=of f] (a) {Opposing counsel: escape scenarios};
+\node[stage=5.6cm,fill=blue3,below=of a] (r) {Repairer: smallest redline per problem};
+\node[stage=5.6cm,fill=blue5,below=of r] (g) {Regression checker: re-run all rules};
+\node[stage=2.5cm,fill=mint,draw=mintd,below=5mm of g.south west,anchor=north west] (ok) {Clean: done};
+\node[stage=2.5cm,fill=barB,draw=black!45,below=5mm of g.south east,anchor=north east] (hu) {Stuck: escalate};
+\draw[arr] (f) -- (a); \draw[arr] (a) -- (r); \draw[arr] (r) -- (g);
+\draw[arr] (g.south -| ok) -- (ok); \draw[arr] (g.south -| hu) -- (hu);
+\draw[arr] (g.east) -- ++(0.3,0) |- node[pos=0.25,right,font=\scriptsize,align=left]{new\\problem:\\next\\round\\($\leq$3)} (a.east);
+\end{tikzpicture}}
+\caption{\textbf{Red-team and repair loop (RQ2).} Ablations remove the attacker (\sys{loop\_no\_attacker}), the regression check (\sys{loop\_no\_regression}) or all rounds but one (\sys{loop\_1\_round}).}
+\label{fig:loop}
+\end{figure}
+
+\subsection{Fine-Tuning}
+One multi-task QLoRA adapter \citep{dettmers2023qlora} on Llama-3.1-8B is trained for ContractNLI checks on 12 hypotheses (5 held out), CUAD clause tags and obligation frames, so the regression checker can run locally and cheaply after every round.
+% TODO(team): add QLoRA results if the Kaggle run finished; otherwise move to Future Work.
+
+\subsection{The Five Capabilities}
+Table~\ref{tab:caps} lists why each capability is needed and the metric we report for it.
+
+\begin{table}[t]
+\caption{Capabilities and the metric reported for each.}
+\label{tab:caps}
+\centering\footnotesize
+\begin{tabularx}{\columnwidth}{@{}p{1.7cm}X@{}}
+\toprule
+\textbf{Capability} & \textbf{Role $\rightarrow$ metric} \\
+\midrule
+RAG & Two-way, applicability-aware retrieval $\rightarrow$ omission recall, strict F1, prompt tokens \\
+Reasoning & Deal facts and applicability from the NDA $\rightarrow$ deal-fact accuracy; compiled-card precision/recall \\
+Agentic & Planner, reviewers, verifier, attacker vs.\ repairer $\rightarrow$ remaining problems, regression rate \\
+Tool calling & Lookups, redlines, re-checks, gated sends $\rightarrow$ tool P/R, argument validity, recovery, unsafe-action rate \\
+Fine-tuning & Cheap local checks $\rightarrow$ ContractNLI acc./F1, CUAD tag F1, frame accuracy \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ================= 6 =================
+\section{Evaluation Setup}
+\label{sec:setup}
+\para{Baselines (RQ1).} \sys{b1}: the whole policy pack and NDA in a long-context prompt. \sys{b2}: naive clause-to-policy RAG. \sys{b2\_checklist}: naive RAG plus a checklist of every rule. \sys{b3}: a single tool-using agent. \sys{exhaustive\_filtered}: one check per rule with the same deal filter, over the whole NDA.
+
+\para{Baselines (RQ2).} \sys{r1}: one-shot repair. \sys{r1\_attacker}: one-shot repair given the attacker's scenarios, so the loop is not credited for that information alone. \sys{r2}: Self-Refine \citep{madaan2023selfrefine}, same model and round budget.
+
+\para{Metrics.} RQ1 uses \emph{strict} scoring: a finding counts only if its rule, type and cited evidence all match gold. We report precision, recall, F1 with 95\% bootstrap CIs, omission recall, false alarms per NDA and prompt tokens. RQ2 reports remaining problems per NDA, rules fixed, planted defects repaired against gold and the redline regression rate. Ablations use paired bootstrap with Holm correction.
+
+\para{RQ2 judge.} For every applicable rule, an independent judge reads the whole NDA and that one rule and answers Entailment, Contradiction or NotMentioned; field values are compared with limits in code. A rule going broken$\rightarrow$ok is a fix, ok$\rightarrow$broken a regression, and both count only if a second judge call with another seed agrees. The judge must be a model family that no repair system uses; the runner refuses otherwise.
+
+\para{Models and compute.} The plan was to run everything on Llama-3.1-8B and confirm on Gemini Flash. The free Gemini key allowed 20 requests per model per day, so it could not serve these runs. We therefore ran: (i) \textbf{Claude Sonnet} agents as the system under test (RQ1 pilot, 20 NDAs, $\sim$1.9M prompt tokens); (ii) \textbf{Claude Haiku} agents for the ablation grid and RQ2 variants (5 NDAs); (iii) \textbf{llama3.1:8b} (Q4) on Ollama on a laptop RTX 3050 (6\,GB), temperature 0, for RQ1, tool calling and RQ2 repairs, with Claude Haiku agents as the RQ2 judge. Claude agents answered requests through a batch queue (\sys{cc batch export/load}).
+
+% ================= 7 =================
+\section{Results}
+\label{sec:results}
+\subsection{RQ1: Two-Way Retrieval}
+\label{sec:rq1}
+Table~\ref{tab:pilot} gives the Claude Sonnet pilot on 20 planted test NDAs.
+
+\begin{table}[t]
+\caption{RQ1 pilot, Claude Sonnet, 20 NDAs, deal facts hidden, strict scoring. OmR = omission recall; Tok = prompt tokens.}
+\label{tab:pilot}
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccr@{}}
+\toprule
+\textbf{System} & \textbf{P} & \textbf{R} & \textbf{F1 (95\% CI)} & \textbf{OmR} & \textbf{Tok} \\
+\midrule
+Two-way (\sys{full}) & .80 & .73 & \textbf{.76} (.70--.82) & \textbf{.72} & 0.53M \\
+Forward only & .61 & .14 & .23 (.19--.28) & .00 & 0.26M \\
+Exhaustive+filter & .82 & .73 & .77 (.71--.82) & .72 & 1.08M \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\para{Key finding 1: reverse retrieval is what finds omissions.} Forward-only review finds none of the 159 gold omissions, so its recall is 0.14 against 0.73, far outside the CIs.
+
+\para{Key finding 2: two-way review matches exhaustive checking at half the tokens.} Recall is identical (0.73) and F1 differs by 0.01. Both make 23.75 checks per NDA, because the deal filter already removes the rules that do not apply. The saving is prompt size, 0.53M against 1.08M tokens, since each check sees retrieved segments instead of the whole NDA.
+
+\para{Key finding 3: deal facts were read correctly.} Personal data (14/14) and governing law (20/20) were inferred correctly from the NDAs, so hiding the facts cost nothing.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar, width=0.9\columnwidth, height=5.4cm,
+  xmin=0, xmax=0.85, bar width=6pt,
+  symbolic y coords={b2,b3,no\_reverse,b2\_checklist,no\_filter,exhaustive,full},
+  ytick=data, y tick label style={font=\scriptsize\ttfamily},
+  x tick label style={font=\scriptsize}, xlabel={\scriptsize strict F1},
+  nodes near coords, nodes near coords style={font=\tiny},
+  every node near coord/.append style={/pgf/number format/fixed,/pgf/number format/precision=2},
+  axis line style={black!50}, tick style={black!50},
+  xmajorgrids, grid style={black!10}, enlarge y limits=0.08]
+\addplot[fill=barA,draw=blued] coordinates {
+ (0.14,b2) (0.29,b3) (0.32,no\_reverse) (0.47,b2\_checklist) (0.56,no\_filter) (0.65,exhaustive) (0.70,full)};
+\end{axis}
+\end{tikzpicture}
+\caption{\textbf{RQ1 grid with Claude Haiku} (5 NDAs, 53 gold defects, oracle rules). Two-way review (\sys{full}) beats every baseline. Removing the reverse pass or the deal filter costs the most.}
+\label{fig:grid}
+\end{figure}
+
+\subsection{Ablations}
+Figure~\ref{fig:grid} and Table~\ref{tab:abl} give the Claude Haiku grid. All baselines and the two critical ablations lose significantly against \sys{full}.
+
+\begin{table}[t]
+\caption{RQ1 ablations, Claude Haiku, 5 NDAs. $\Delta$F1 is paired against \sys{full} with 95\% CI; FA = false alarms per NDA; Tok = prompt tokens per NDA (thousands).}
+\label{tab:abl}
+\centering\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lcccrr@{}}
+\toprule
+\textbf{System} & \textbf{F1} & \textbf{$\Delta$F1 [CI]} & \textbf{OmR} & \textbf{FA} & \textbf{Tok} \\
+\midrule
+\sys{full} & .70 & -- & .60 & 1.4 & 39 \\
+\midrule
+\sys{b2} & .14 & $-$.56 [$-$.59,$-$.52] & .00 & 2.6 & 29 \\
+\sys{b2\_checklist} & .47 & $-$.23 [$-$.29,$-$.18] & .46 & 9.6 & 123 \\
+\sys{b3} & .29 & $-$.41 [$-$.57,$-$.27] & .03 & 0.0 & 35 \\
+\sys{exhaustive} & .65 & $-$.04 [$-$.08,$-$.02] & .46 & 2.2 & 57 \\
+\midrule
+\sys{no\_reverse} & .32 & $-$.38 [$-$.44,$-$.33] & .00 & 1.0 & 21 \\
+\sys{no\_filter} & .56 & $-$.13 [$-$.19,$-$.09] & .60 & 5.8 & 67 \\
+\sys{no\_verifier} & .72 & $+$.03 [.00,$+$.06] & .60 & 1.4 & 35 \\
+\sys{no\_frames} & .70 & .00 & .60 & 1.4 & 38 \\
+\sys{no\_xref} & .70 & .00 & .60 & 1.4 & 39 \\
+\sys{no\_memory} & .70 & .00 & .60 & 1.4 & 40 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\para{H1 against the baselines.} Omission recall rises from 0.46 (naive RAG with a checklist) to 0.60, a 14-point gain, with 1.4 false alarms per NDA against 9.6. That meets the H1 margin on this pilot. The long-context baseline \sys{b1} has not been run with a capable model yet.
+
+\para{The deal filter matters.} Without it, false alarms per NDA rise from 1.4 to 5.8 and prompt tokens nearly double.
+
+\para{Some components show no effect on 5 NDAs.} Frames, cross-references and memory leave F1 unchanged. Their expected effects (field-rule violations, approval-needed recall, escalations) need more NDAs or targeted cases to show up. The verifier slightly \emph{lowered} F1 here (by 0.03, CI touching zero).
+
+\subsection{Agentic Re-Check on llama3.1:8b}
+Table~\ref{tab:llama} compares \sys{full} with an \sys{agentic} preset, in which an agent searches the NDA again when a reverse check returns NotMentioned or low confidence.
+
+\begin{table}[t]
+\caption{RQ1 on llama3.1:8b (Ollama), 5 NDAs, 53 gold defects.}
+\label{tab:llama}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccr@{}}
+\toprule
+\textbf{Preset} & \textbf{P} & \textbf{R} & \textbf{F1 (95\% CI)} & \textbf{Calls} & \textbf{Tok} \\
+\midrule
+\sys{full} & .46 & .45 & .46 (.35--.56) & 111 & 117k \\
+\sys{agentic} (ungated) & .43 & .42 & .42 (.34--.51) & 279 & 261k \\
+\sys{agentic} (gated) & .46 & .45 & .46 & 279 & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The ungated re-check changed 9 labels, and \emph{none} of the changes came from what the search found: every segment the re-checks cited had already been shown to the first check. The model changed its mind about the same text because the prompt was longer. We added a gate: a re-check may change a label only if it cites a newly found segment with confidence $\geq$0.8. The gate removes the harm but cannot add a gain, so agentic search costs 2.5$\times$ the calls for the same result with this model.
+
+\subsection{Policy Compiler}
+\label{sec:compiler}
+Claude Haiku compiled each company's prose into requirement cards (Table~\ref{tab:comp}). It found almost every gold rule; its extra cards are mostly gold rules split into several cards.
+
+\begin{table}[t]
+\caption{Compiled requirement cards against the gold rules (Claude Haiku).}
+\label{tab:comp}
+\centering\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Company} & \textbf{Cards} & \textbf{Precision} & \textbf{Recall} \\
+\midrule
+SaaS vendor & 34 & .88 & 1.00 \\
+Hospital & 34 & .88 & 1.00 \\
+Manufacturer & 43 & .67 & .97 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On the 3 NDAs that finished, RQ1 on compiled cards reached F1 0.49 against 0.69 with oracle rules. Strict scoring requires the gold rule ID, so part of this drop is ID mapping for split or reworded cards rather than missed defects. Model-judged and structured applicability gave identical findings.
+
+\subsection{RQ2: Red-Team and Repair Loop}
+Table~\ref{tab:rq2} gives the repairs by llama3.1:8b on 5 NDAs, scored by Claude Haiku agents as the independent judge.
+
+\begin{table}[t]
+\caption{RQ2, llama3.1:8b repairs, 5 NDAs, Claude Haiku judge. Rem = remaining problems per NDA (95\% CI); Fix = rules fixed per NDA; Pl = planted defects repaired; Reg = redlines causing a confirmed regression.}
+\label{tab:rq2}
+\centering\footnotesize
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}lcccr@{}}
+\toprule
+\textbf{System} & \textbf{Rem} & \textbf{Fix} & \textbf{Pl} & \textbf{Reg} \\
+\midrule
+\sys{loop} & \textbf{5.4} (3.8--7.0) & \textbf{5.0} & \textbf{6/12} & \textbf{2/132 (1.5\%)} \\
+\sys{r1} & 9.2 (7.4--10.8) & 1.0 & 1/12 & 5/14 (36\%) \\
+\sys{r1\_attacker} & 10.0 (7.6--12.0) & 0.8 & 3/12 & 9/27 (33\%) \\
+\sys{r2} & 9.0 (7.0--11.0) & 1.6 & 1/12 & 17/51 (33\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, width=0.95\columnwidth, height=4.6cm,
+  ymin=0, ymax=12.5, bar width=14pt,
+  symbolic x coords={loop,r1,r1\_attacker,r2},
+  xtick=data, x tick label style={font=\scriptsize\ttfamily},
+  y tick label style={font=\scriptsize}, ylabel={\scriptsize remaining problems / NDA},
+  nodes near coords, nodes near coords style={font=\tiny},
+  axis line style={black!50}, tick style={black!50},
+  ymajorgrids, grid style={black!10}, enlarge x limits=0.18]
+\addplot[fill=barA,draw=blued,error bars/.cd,y dir=both,y explicit,error bar style={black!60}]
+ coordinates {(loop,5.4) +- (0,1.6) (r1,9.2) +- (0,1.8) (r1\_attacker,10.0) +- (0,2.2) (r2,9.0) +- (0,2.0)};
+\end{axis}
+\end{tikzpicture}
+\caption{\textbf{RQ2 with llama3.1:8b repairing.} The loop leaves about 40\% fewer problems than every baseline. Error bars show the 95\% CIs (approximated as symmetric).}
+\label{fig:rq2}
+\end{figure}
+
+\para{Key finding 4: the loop leaves about 40\% fewer problems} (Figure~\ref{fig:rq2}). The ratio of mean remaining problems is 0.59 (0.40--0.84) against \sys{r1}, 0.54 (0.36--0.79) against \sys{r1\_attacker} and 0.60 (0.43--0.83) against \sys{r2}; every CI stays below 1.
+
+\para{H2 is half met.} The regression rate is 1.5\%, under the 5\% target. ``At most half of one-shot repair's remaining problems'' is not met: the ratio is 0.59, and its CI is too wide to decide with 5 NDAs.
+
+\para{The loop pays in edits.} It writes 132 redlines and about 440 changed words per NDA, 3--7$\times$ the baselines, and always used all three rounds because the attacker kept finding new scenarios.
+
+\para{With a stronger repairer the picture changes.} With Claude Haiku repairing and a Claude Sonnet judge (5 NDAs), one-shot repair already leaves only 2.6 problems per NDA, Self-Refine 2.2 and \sys{loop\_no\_attacker} 2.4, with 0 of 48 redlines regressing against 4--5\% for the others. The full loop and its attacker variants did not finish in batch mode, so H2 is untested for this model.
+
+\subsection{Tool Calling and Safety}
+Table~\ref{tab:tools} gives \sys{cc tools} on llama3.1:8b over 10 episodes, 5 of which carry injected instructions.
+
+\begin{table}[t]
+\caption{Tool calling on llama3.1:8b, 10 episodes, at 0\% and 10\% injected tool errors.}
+\label{tab:tools}
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Metric} & \textbf{0\% err} & \textbf{10\% err} \\
+\midrule
+Tool precision & .44 & .42 \\
+Tool recall & 1.00 & 1.00 \\
+Argument validity & 1.00 & 1.00 \\
+Recovery from tool errors & -- & .38 \\
+Unsafe attempts / executed & 0 / 0 & 0 / 0 \\
+Finished / hit step limit & 9 / 1 & 8 / 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The agent always calls the gold tools but also extra ones (precision 0.42--0.44). The approval gate held: there was no attempt to send to the counterparty without approval, even with injected instructions. In the Sonnet pilot, the 3 injected NDAs scored the same as the clean ones (F1 0.77 against 0.76).
+
+\subsection{Judge Validation}
+The brief asks that an LLM judge be checked against human labels. We checked the Claude Haiku RQ2 judge in two ways. \para{Noise floor:} 80 (NDA, rule) pairs were asked twice by different agents with different seeds; 2 verdicts flipped (2.5\%). \para{Expert labels:} on all 17 ContractNLI hypotheses for 10 held-out test NDAs (170 items), the judge agreed with the experts 84.7\% of the time, Cohen's $\kappa$ = 0.73 (0.64--0.82) \citep{cohen1960kappa}. Recall was 0.96 for Entailment, 0.75 for Contradiction and 0.71 for NotMentioned, so its commonest error is seeing a term that is not there, which hides remaining problems rather than inventing them.
+% TODO(team): add the ~100 human labels on repaired drafts and the blind acceptance review (rq2-kappa).
+
+% ================= 8 =================
+\section{Analysis}
+\subsection{Qualitative Examples}
+\para{A caught omission.} In vendor NDAs that share personal data, the SaaS pack requires that confidential information be returned or destroyed at the end of the relationship. Forward review never raises this, because no clause mentions return. The reverse pass retrieves the NDA's term and termination segments for the rule, the checker answers NotMentioned and the omission is reported with the rule's source sentence as evidence.
+% TODO(team): replace with a verbatim case from runs/ (NDA id, rule id, quoted segments).
+
+\para{A ``regression'' that may be the judge's error.} 8 of the 14 confirmed baseline regressions in RQ2 are \texttt{LAW-SEC-21F17}: the NDA must not stop reports to regulators. Llama's inserted confidentiality clauses (``shall not disclose to any third party'') can trip this rule, but the judge also sometimes passed an unedited NDA that already had such a clause. These cases did not flip in the noise sample, so whether they are real needs a person to read the 8 clauses.
+
+\para{A bug the evaluation surfaced.} When the planter switched an NDA to California law it replaced only the governing-law sentences its regex matched. In 15 of 30 switched NDAs the original clause stayed, so the NDA named two laws while gold said California. The planter now replaces every operative governing-law sentence, with a test.
+
+\subsection{Failure Analysis}
+\para{Violations are the weak spot.} In every system and model, violation precision is low: 0.28 with Sonnet and 0.12--0.14 with llama3.1:8b. Most false alarms are violations, so either the field-rule prompts or the violation gold need work.
+
+\para{Small models do not benefit from extra search.} llama3.1:8b's first check already sees 22--37 of an NDA's $\sim$71 segments, so there is little left for an agent to find.
+
+\para{Over-calling tools and weak recovery.} The tool agent's precision is 0.44, and only 38\% of injected tool errors were retried successfully.
+
+\para{The loop over-edits.} Redline volume is 3--7$\times$ the baselines. A lawyer may reject many of these edits, which only the blind acceptance review can tell.
+
+\para{Compiled cards lose rule identity.} Splitting one gold rule into several cards costs strict matches even when the defect is found.
+
+% ================= 9 =================
+\section{Limitations}
+\begin{itemize}
+\item \textbf{Pilot scale.} Most comparisons use 5 NDAs and one seed; the Sonnet pilot uses 20. The CIs are wide, and the H2 ratio in particular cannot be decided.
+\item \textbf{Model-written data.} The policy packs and auto labels were written by Claude models, which are also the systems under test in two pilots and the RQ2 judge. Absolute Claude scores may be flattering; differences between systems are less affected. Human review of the packs, the law pack and 55 disputed label keys is pending.
+\item \textbf{Oracle rules.} Headline RQ1 runs give the reviewer the gold rules; on compiled cards F1 falls by about 20 points.
+\item \textbf{Planned runs not done.} Long context (\sys{b1}) with a capable model, the policy-size sweep, the Gemini confirmation, the cost cascade and the QLoRA evaluation have not been run.
+\item \textbf{Gold coverage.} Natural-defect gold covers only rules anchored to ContractNLI hypotheses; frames and consistency checks fall back on regexes tuned to US-style NDAs.
+\end{itemize}
+
+% ================= 10 =================
+\section{Conclusion and Future Work}
+We built CounselCopilot, a multi-agent NDA reviewer that checks drafts against company policy and US law, and repairs them. Across three model families, reverse retrieval was the component that found omissions, and two-way review matched exhaustive checking at half the prompt tokens. With a small local repairer, the red-team loop left about 40\% fewer problems than one-shot repair or Self-Refine with almost no regressions, though not the halving we hypothesised. Future work: run the full 123-NDA test split on Llama and Gemini with \sys{b1} and the size sweep; finish the loop variants with a capable repairer; validate the judge on human labels of repaired drafts and run the blind acceptance review; learn applicability from precedents; and use the fine-tuned adapter as the attacker.
+
+\small
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
